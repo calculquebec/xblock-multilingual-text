@@ -25,19 +25,19 @@ function MultilingualTextXBlock(runtime, element) { // eslint-disable-line no-un
         return panel.getAttribute('data-language');
     });
 
-    var cookieName = 'openedx-language-preference';
+    var cookiePattern = /(?:^|;\s*)openedx-language-preference=([^;]+)/;
     var seenPrefKey = 'multilingual_text:' + courseId + ':seen_pref';
 
     function getPlatformLanguage() {
         try {
-            var match = (document.cookie || '').match(/(?:^|;\s*)openedx-language-preference=([^;]+)/);
+            var match = (document.cookie || '').match(cookiePattern);
             if (match) {
-                return decodeURIComponent(match[1]).toLowerCase();
+                return decodeURIComponent(match[1]).trim().toLowerCase() || null;
             }
             if (window.parent && window.parent !== window) {
-                var parentMatch = (window.parent.document.cookie || '').match(/(?:^|;\s*)openedx-language-preference=([^;]+)/);
+                var parentMatch = (window.parent.document.cookie || '').match(cookiePattern);
                 if (parentMatch) {
-                    return decodeURIComponent(parentMatch[1]).toLowerCase();
+                    return decodeURIComponent(parentMatch[1]).trim().toLowerCase() || null;
                 }
             }
         } catch (e) {
@@ -50,66 +50,130 @@ function MultilingualTextXBlock(runtime, element) { // eslint-disable-line no-un
         return options.map(function (option) {
             return {
                 code: option.getAttribute('data-language-option'),
-                label: (option.textContent || '').trim()
+                label: (option.textContent || '').trim(),
             };
         });
     }
 
     function matchLanguage(targetLang) {
-        if (!targetLang) return null;
-        var normTarget = String(targetLang).toLowerCase().replace('_', '-');
+        if (!targetLang) {
+            return null;
+        }
+        var normTarget = String(targetLang).trim().toLowerCase().replace(/_/g, '-');
         var baseTarget = normTarget.split('-')[0];
         var candidates = getOptionCandidates();
+        var i;
+        var normCode;
 
-        // 1. Direct code/tag exact match or prefix match
-        for (var i = 0; i < candidates.length; i++) {
-            var normCode = String(candidates[i].code || '').toLowerCase().replace('_', '-');
-            if (normCode === normTarget || normCode === baseTarget || normCode.split(/[-_]/)[0] === baseTarget) {
+        // 1a. Exact code/tag match (e.g. pt-pt -> pt-pt)
+        for (i = 0; i < candidates.length; i++) {
+            normCode = String(candidates[i].code || '').trim().toLowerCase().replace(/_/g, '-');
+            if (normCode === normTarget) {
+                return candidates[i].code;
+            }
+        }
+
+        // 1b. Exact base language code match (e.g. pt-pt -> pt)
+        for (i = 0; i < candidates.length; i++) {
+            normCode = String(candidates[i].code || '').trim().toLowerCase().replace(/_/g, '-');
+            if (normCode === baseTarget) {
+                return candidates[i].code;
+            }
+        }
+
+        // 1c. Same base language subtag fallback (e.g. pt-pt -> pt-br, pt -> pt-br)
+        for (i = 0; i < candidates.length; i++) {
+            normCode = String(candidates[i].code || '').trim().toLowerCase().replace(/_/g, '-');
+            if (normCode.split('-')[0] === baseTarget) {
                 return candidates[i].code;
             }
         }
 
         // 2. Match against localized language display names (e.g. "Français", "French", "English", "Anglais")
-        var names = [];
-        try {
-            if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
-                var dnEn = new Intl.DisplayNames(['en'], { type: 'language' });
-                var dnSelf = new Intl.DisplayNames([baseTarget], { type: 'language' });
-                var addName = function (val) {
-                    if (val) {
-                        var low = val.toLowerCase();
-                        if (names.indexOf(low) === -1) names.push(low);
-                    }
-                };
-                addName(dnEn.of(baseTarget));
-                addName(dnSelf.of(baseTarget));
-                addName(dnEn.of(normTarget));
-                addName(dnSelf.of(normTarget));
+        var exactNames = [];
+        var baseNames = [];
+        var addUnique = function (list, val) {
+            if (val) {
+                var low = val.toLowerCase();
+                if (low !== normTarget && low !== baseTarget && list.indexOf(low) === -1) {
+                    list.push(low);
+                }
             }
-        } catch (e) {
-            // ignore Intl errors
+        };
+        if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
+            var dnEn = null;
+            try {
+                dnEn = new Intl.DisplayNames(['en'], {type: 'language'});
+            } catch (e) {
+                // ignore Intl errors
+            }
+            if (normTarget !== baseTarget) {
+                try {
+                    if (dnEn) {
+                        addUnique(exactNames, dnEn.of(normTarget));
+                    }
+                    var dnSelf = new Intl.DisplayNames([normTarget], {type: 'language'});
+                    addUnique(exactNames, dnSelf.of(normTarget));
+                } catch (e) {
+                    // ignore Intl errors for subtag
+                }
+            }
+            try {
+                if (dnEn) {
+                    addUnique(baseNames, dnEn.of(baseTarget));
+                }
+                var dnBase = new Intl.DisplayNames([baseTarget], {type: 'language'});
+                addUnique(baseNames, dnBase.of(baseTarget));
+            } catch (e) {
+                // ignore Intl errors for base language
+            }
         }
 
         // Common dictionary fallbacks in case Intl is unavailable or non-standard
         var fallbacks = {
-            'fr': ['french', 'français', 'francais'],
-            'en': ['english', 'anglais'],
-            'es': ['spanish', 'español', 'espanol'],
-            'de': ['german', 'deutsch']
+            fr: ['french', 'français', 'francais'],
+            en: ['english', 'anglais'],
+            es: ['spanish', 'español', 'espanol'],
+            de: ['german', 'deutsch'],
         };
         if (fallbacks[baseTarget]) {
             fallbacks[baseTarget].forEach(function (n) {
-                if (names.indexOf(n) === -1) names.push(n);
+                addUnique(baseNames, n);
             });
         }
 
-        for (var j = 0; j < candidates.length; j++) {
-            var label = (candidates[j].label || '').toLowerCase();
-            var code = (candidates[j].code || '').toLowerCase();
-            for (var k = 0; k < names.length; k++) {
-                var n = names[k];
-                if (label === n || label.indexOf(n) === 0 || n.indexOf(label) === 0 ||
-                    code === n || code.indexOf(n) === 0 || n.indexOf(code) === 0) {
+        var allNames = exactNames.slice();
+        baseNames.forEach(function (n) {
+            if (allNames.indexOf(n) === -1) {
+                allNames.push(n);
+            }
+        });
+
+        var j;
+        var k;
+        var label;
+        var code;
+        var n;
+
+        // 2a. Exact match on display name / code (preferring full-tag names, then base names)
+        for (k = 0; k < allNames.length; k++) {
+            n = allNames[k];
+            for (j = 0; j < candidates.length; j++) {
+                label = (candidates[j].label || '').toLowerCase();
+                code = (candidates[j].code || '').toLowerCase();
+                if (label === n || code === n) {
+                    return candidates[j].code;
+                }
+            }
+        }
+
+        // 2b. Prefix match fallback on display name / code
+        for (k = 0; k < allNames.length; k++) {
+            n = allNames[k];
+            for (j = 0; j < candidates.length; j++) {
+                label = (candidates[j].label || '').toLowerCase();
+                code = (candidates[j].code || '').toLowerCase();
+                if ((label && label.indexOf(n) === 0) || (code && code.indexOf(n) === 0)) {
                     return candidates[j].code;
                 }
             }
@@ -119,29 +183,42 @@ function MultilingualTextXBlock(runtime, element) { // eslint-disable-line no-un
     }
 
     function storedLanguage() {
-        var platform = getPlatformLanguage();
+        var stored = null;
         var lastSeen = null;
         try {
+            stored = window.localStorage.getItem(storageKey);
             lastSeen = window.localStorage.getItem(seenPrefKey);
-        } catch (e) {}
+        } catch (e) {
+            // Browser privacy settings may disable localStorage.
+        }
+
+        var platform = getPlatformLanguage();
+
+        // Preserve existing choice for learners who picked a language before sync was added
+        if (stored && lastSeen === null) {
+            try {
+                window.localStorage.setItem(seenPrefKey, platform || '');
+            } catch (e) {
+                // Ignore localStorage access errors.
+            }
+            return stored;
+        }
 
         // If the platform preference changed since last visit, update to it if available
         if (platform && platform !== lastSeen) {
-            try {
-                window.localStorage.setItem(seenPrefKey, platform);
-            } catch (e) {}
             var matched = matchLanguage(platform);
             if (matched) {
+                try {
+                    window.localStorage.setItem(seenPrefKey, platform);
+                } catch (e) {
+                    // Ignore localStorage access errors.
+                }
                 remember(matched);
                 return matched;
             }
         }
 
-        try {
-            return window.localStorage.getItem(storageKey);
-        } catch (error) {
-            return null;
-        }
+        return stored;
     }
 
     function remember(language) {
@@ -193,6 +270,13 @@ function MultilingualTextXBlock(runtime, element) { // eslint-disable-line no-un
     function choose(language) {
         var selected = show(language);
         remember(selected);
+        try {
+            if (window.localStorage.getItem(seenPrefKey) === null) {
+                window.localStorage.setItem(seenPrefKey, getPlatformLanguage() || '');
+            }
+        } catch (e) {
+            // Ignore localStorage access errors.
+        }
         window.dispatchEvent(new CustomEvent(eventName, {
             detail: {courseId: courseId, language: selected},
         }));
